@@ -3,3 +3,5 @@
 .RData
 .Ruserdata
 PolySTest.Rproj
+/artifacts/
+*.Rcheck/
