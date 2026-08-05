@@ -1,0 +1,33 @@
+ARG POLYSTEST_BASE_IMAGE=polystest-stable:latest
+FROM ${POLYSTEST_BASE_IMAGE}
+
+ARG MISSBAYES_COMMIT=cd283693a16336d49e49a4132acc05822f92b2d6
+ARG POLYSTEST_SOURCE_REVISION=unknown
+
+LABEL maintainer="Veit Schwaemmle <veits@bmb.sdu.dk>"
+LABEL description="Deployment-ready PolySTest image with pinned MissBayes, JAGS, and background workers"
+LABEL org.opencontainers.image.title="polystest-missbayes-final"
+LABEL org.opencontainers.image.revision="${POLYSTEST_SOURCE_REVISION}"
+LABEL org.opencontainers.image.missbayes.commit="${MISSBAYES_COMMIT}"
+
+ENV MISSBAYES_COMMIT=${MISSBAYES_COMMIT} \
+    POLYSTEST_SOURCE_REVISION=${POLYSTEST_SOURCE_REVISION}
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends jags libglpk40 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN R -q -e "if (!identical(as.character(utils::packageVersion('shiny')), '1.10.0')) stop('The final image requires Shiny 1.10.0'); requested <- c('coda', 'rjags', 'mirai', 'promises', 'MultiAssayExperiment', 'QFeatures', 'scpdata'); BiocManager::install(requested, lib = '/usr/local/lib/R/site-library', ask = FALSE, update = FALSE); missing <- requested[!vapply(requested, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]; if (length(missing)) stop('Missing deployment dependencies: ', paste(missing, collapse = ', '))"
+
+RUN R -q -e "remotes::install_github(paste0('lmcdbd/missBayes@', Sys.getenv('MISSBAYES_COMMIT')), lib = '/usr/local/lib/R/site-library', dependencies = FALSE, upgrade = 'never', build_vignettes = FALSE); if (!requireNamespace('missBayes', quietly = TRUE)) stop('missBayes installation failed'); installed <- utils::packageDescription('missBayes')[['RemoteSha']]; if (!identical(installed, Sys.getenv('MISSBAYES_COMMIT'))) stop('Installed missBayes commit mismatch: ', installed)"
+
+RUN rm -rf /tmp/polystest /tmp/polystest-missbayes /tmp/polystest-release \
+    && rm -rf /srv/shiny-server/*
+COPY . /tmp/polystest-release
+COPY inst/shiny/ /srv/shiny-server/
+RUN R -q -e "remotes::install_local('/tmp/polystest-release', lib = '/usr/local/lib/R/site-library', dependencies = FALSE, upgrade = 'never', build_vignettes = FALSE, force = TRUE); if (!identical(as.character(utils::packageVersion('shiny')), '1.10.0')) stop('Shiny version changed during the build'); if (!exists('ExtendedTask', envir = asNamespace('shiny'), inherits = FALSE)) stop('Shiny ExtendedTask is unavailable')" \
+    && chmod a+x /tmp/polystest-release/inst/cmdline/* \
+    && cp /tmp/polystest-release/inst/cmdline/* /usr/bin/ \
+    && printf '%s\n' "${POLYSTEST_SOURCE_REVISION}" > /usr/local/share/polystest-source-revision \
+    && rm -rf /tmp/polystest-release /tmp/* /var/tmp/*

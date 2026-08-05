@@ -20,11 +20,28 @@ options(java.parameters="-Xss2560k")
 # for debugging:
 # options(shiny.reactlog=TRUE)
 
+# One pool is shared by all Shiny sessions in this application process. mirai
+# daemons exit automatically when their host process ends; they are not created
+# or stopped per session or per invocation.
+missBayesRuntime <- tryCatch(
+  PolySTest:::configure_missbayes_runtime(),
+  error = function(error) {
+    message("MissBayes background runtime unavailable: ", conditionMessage(error))
+    list(
+      available = FALSE,
+      workers = 0L,
+      compute_profile = NULL,
+      error = PolySTest:::missbayes_safe_error_message(error)
+    )
+  }
+)
+
 shinyServer(function(input, output, clientData, session) {
 
   # Reactive values and global variables
   currdata <- reactiveVal(NULL)  # Stores the current data content from file
   currse <- reactiveVal(NULL) # Stores data in SummarizedExperiment
+  experimentInput <- reactiveVal(NULL) # Clean experiment for MissBayes snapshots
   FullReg <- reactiveVal(NULL)  # Output table
   obsadd <- NULL  # Placeholder for adding new comparison UI elements
   actFileName <- NULL  # Placeholder for the actual file name for input
@@ -40,8 +57,813 @@ shinyServer(function(input, output, clientData, session) {
   addInfo <- NULL  # Additional information from the original table to be re-added after analysis
   proxy <- NULL # Access to data table
   heightSize <- reactiveVal(200)  # Height of the data table
+  initialMissBayesState <- PolySTest:::new_missbayes_state()
+  MissBayes <- reactiveValues(
+    result = initialMissBayesState$result,
+    status = initialMissBayesState$status,
+    error = initialMissBayesState$error,
+    run_id = initialMissBayesState$run_id,
+    experiment_id = initialMissBayesState$experiment_id,
+    snapshot = initialMissBayesState$snapshot,
+    stale = initialMissBayesState$stale
+  )
+  MissBayesActivePayload <- reactiveVal(NULL)
+  MissBayesInputError <- reactiveVal(NULL)
+  MissBayesTask <- if (isTRUE(missBayesRuntime$available)) {
+    ExtendedTask <- getExportedValue("shiny", "ExtendedTask")
+    ExtendedTask$new(function(payload) {
+      PolySTest:::submit_missbayes_task(payload)
+    })
+  } else {
+    NULL
+  }
+  initialMissBayesPlotState <- PolySTest:::new_missbayes_plot_state()
+  MissBayesPlot <- reactiveValues(
+    status = initialMissBayesPlotState$status,
+    error = initialMissBayesPlotState$error,
+    plot = initialMissBayesPlotState$plot,
+    feature_id = initialMissBayesPlotState$feature_id,
+    plot_run_id = initialMissBayesPlotState$plot_run_id,
+    experiment_id = initialMissBayesPlotState$experiment_id,
+    source_missbayes_run_id =
+      initialMissBayesPlotState$source_missbayes_run_id,
+    source_missbayes_experiment_id =
+      initialMissBayesPlotState$source_missbayes_experiment_id,
+    comparison = initialMissBayesPlotState$comparison,
+    rope = initialMissBayesPlotState$rope,
+    seed = initialMissBayesPlotState$seed,
+    source_result_stale = initialMissBayesPlotState$source_result_stale,
+    stale = initialMissBayesPlotState$stale
+  )
+  MissBayesPlotActivePayload <- reactiveVal(NULL)
+  MissBayesPlotInputError <- reactiveVal(NULL)
+  MissBayesPlotTask <- if (isTRUE(missBayesRuntime$available)) {
+    ExtendedTask <- getExportedValue("shiny", "ExtendedTask")
+    ExtendedTask$new(function(payload) {
+      PolySTest:::submit_missbayes_plot_task(payload)
+    })
+  } else {
+    NULL
+  }
 
+  getMissBayesState <- function() {
+    isolate(list(
+      result = MissBayes$result,
+      status = MissBayes$status,
+      error = MissBayes$error,
+      run_id = MissBayes$run_id,
+      experiment_id = MissBayes$experiment_id,
+      snapshot = MissBayes$snapshot,
+      stale = MissBayes$stale
+    ))
+  }
 
+  setMissBayesState <- function(state) {
+    MissBayes$result <- state$result
+    MissBayes$status <- state$status
+    MissBayes$error <- state$error
+    MissBayes$run_id <- state$run_id
+    MissBayes$experiment_id <- state$experiment_id
+    MissBayes$snapshot <- state$snapshot
+    MissBayes$stale <- state$stale
+    invisible(state)
+  }
+
+  getMissBayesPlotState <- function() {
+    isolate(list(
+      status = MissBayesPlot$status,
+      error = MissBayesPlot$error,
+      plot = MissBayesPlot$plot,
+      feature_id = MissBayesPlot$feature_id,
+      plot_run_id = MissBayesPlot$plot_run_id,
+      experiment_id = MissBayesPlot$experiment_id,
+      source_missbayes_run_id = MissBayesPlot$source_missbayes_run_id,
+      source_missbayes_experiment_id =
+        MissBayesPlot$source_missbayes_experiment_id,
+      comparison = MissBayesPlot$comparison,
+      rope = MissBayesPlot$rope,
+      seed = MissBayesPlot$seed,
+      source_result_stale = MissBayesPlot$source_result_stale,
+      stale = MissBayesPlot$stale
+    ))
+  }
+
+  setMissBayesPlotState <- function(state) {
+    MissBayesPlot$status <- state$status
+    MissBayesPlot$error <- state$error
+    MissBayesPlot$plot <- state$plot
+    MissBayesPlot$feature_id <- state$feature_id
+    MissBayesPlot$plot_run_id <- state$plot_run_id
+    MissBayesPlot$experiment_id <- state$experiment_id
+    MissBayesPlot$source_missbayes_run_id <- state$source_missbayes_run_id
+    MissBayesPlot$source_missbayes_experiment_id <-
+      state$source_missbayes_experiment_id
+    MissBayesPlot$comparison <- state$comparison
+    MissBayesPlot$rope <- state$rope
+    MissBayesPlot$seed <- state$seed
+    MissBayesPlot$source_result_stale <- state$source_result_stale
+    MissBayesPlot$stale <- state$stale
+    invisible(state)
+  }
+
+  storeMissBayesExperiment <- function(experiment) {
+    cleanExperiment <- PolySTest:::clone_missbayes_experiment_input(experiment)
+    state <- PolySTest:::missbayes_register_experiment(getMissBayesState())
+    experimentInput(cleanExperiment)
+    MissBayesActivePayload(NULL)
+    MissBayesInputError(NULL)
+    setMissBayesState(state)
+    setMissBayesPlotState(PolySTest:::missbayes_plot_register_experiment(
+      getMissBayesPlotState(),
+      state$experiment_id
+    ))
+    MissBayesPlotActivePayload(NULL)
+    MissBayesPlotInputError(NULL)
+    invisible(cleanExperiment)
+  }
+
+  runMissBayesMock <- function(forceFailure = FALSE) {
+    state <- getMissBayesState()
+    snapshot <- PolySTest:::create_missbayes_snapshot(
+      experiment_input = isolate(experimentInput()),
+      comparison_snapshot = isolate(Comps$allComps),
+      paired = isolate(input$is_paired),
+      experiment_id = state$experiment_id,
+      run_id = state$run_id + 1L
+    )
+    runningState <- PolySTest:::missbayes_begin_run(state, snapshot)
+    setMissBayesState(runningState)
+
+    tryCatch({
+      result <- PolySTest:::run_missbayes_mock(snapshot, forceFailure)
+      acceptedState <- PolySTest:::missbayes_accept_success(
+        getMissBayesState(),
+        result
+      )
+      setMissBayesState(acceptedState)
+    }, error = function(error) {
+      acceptedState <- PolySTest:::missbayes_accept_error(
+        getMissBayesState(),
+        snapshot$run_id,
+        snapshot$experiment_id,
+        error
+      )
+      setMissBayesState(acceptedState)
+    })
+
+    invisible(getMissBayesState())
+  }
+
+  submitPreparedMissBayesRun <- function(preparedRun, taskInvoker = NULL) {
+    if (is.null(taskInvoker) && is.null(MissBayesTask)) {
+      runtimeError <- missBayesRuntime$error
+      if (is.null(runtimeError) || !nzchar(runtimeError)) {
+        runtimeError <- "The MissBayes background runtime is unavailable."
+      }
+      stop(runtimeError)
+    }
+    MissBayesInputError(NULL)
+    MissBayesActivePayload(preparedRun$payload)
+    setMissBayesState(preparedRun$state)
+    invocationError <- tryCatch({
+      if (is.null(taskInvoker)) {
+        MissBayesTask$invoke(preparedRun$payload)
+      } else {
+        taskInvoker(preparedRun$payload)
+      }
+      NULL
+    }, error = identity)
+    if (inherits(invocationError, "condition")) {
+      failedState <- PolySTest:::missbayes_accept_error(
+        getMissBayesState(),
+        preparedRun$payload$snapshot$run_id,
+        preparedRun$payload$snapshot$experiment_id,
+        PolySTest:::missbayes_safe_error_message(invocationError)
+      )
+      setMissBayesState(failedState)
+      MissBayesActivePayload(NULL)
+      stop(invocationError)
+    }
+    invisible(getMissBayesState())
+  }
+
+  runMissBayes <- function(
+    comparisonSnapshot = isolate(Comps$allComps),
+    settings = PolySTest:::missbayes_stage4_settings(),
+    alpha = PolySTest:::missbayes_stage5_default_alpha(),
+    paired = isolate(input$is_paired),
+    taskInvoker = NULL
+  ) {
+    preparedRun <- PolySTest:::missbayes_prepare_run(
+      state = getMissBayesState(),
+      experiment_input = isolate(experimentInput()),
+      comparison_snapshot = comparisonSnapshot,
+      paired = paired,
+      settings = settings,
+      alpha = alpha,
+      requested_seed = PolySTest:::missbayes_stage4_seed()
+    )
+    submitPreparedMissBayesRun(preparedRun, taskInvoker)
+  }
+
+  observe({
+    if (is.null(MissBayesTask)) {
+      return()
+    }
+    taskStatus <- MissBayesTask$status()
+    if (identical(taskStatus, "success")) {
+      outcome <- MissBayesTask$result()
+      isolate({
+        acceptedState <- PolySTest:::missbayes_accept_task_outcome(
+          getMissBayesState(),
+          outcome
+        )
+        setMissBayesState(acceptedState)
+        if (!identical(acceptedState$status, "running")) {
+          MissBayesActivePayload(NULL)
+        }
+      })
+    } else if (identical(taskStatus, "error")) {
+      error <- tryCatch(MissBayesTask$result(), error = identity)
+      isolate({
+        state <- getMissBayesState()
+        acceptedState <- PolySTest:::missbayes_accept_error(
+          state,
+          state$run_id,
+          state$experiment_id,
+          PolySTest:::missbayes_safe_error_message(error)
+        )
+        setMissBayesState(acceptedState)
+        if (!identical(acceptedState$status, "running")) {
+          MissBayesActivePayload(NULL)
+        }
+      })
+    }
+  })
+
+  submitPreparedMissBayesPlotRun <- function(preparedRun, taskInvoker = NULL) {
+    if (is.null(taskInvoker) && is.null(MissBayesPlotTask)) {
+      runtimeError <- missBayesRuntime$error
+      if (is.null(runtimeError) || !nzchar(runtimeError)) {
+        runtimeError <- "The MissBayes background runtime is unavailable."
+      }
+      stop(runtimeError)
+    }
+    MissBayesPlotInputError(NULL)
+    MissBayesPlotActivePayload(preparedRun$payload)
+    setMissBayesPlotState(preparedRun$state)
+    invocationError <- tryCatch({
+      if (is.null(taskInvoker)) {
+        MissBayesPlotTask$invoke(preparedRun$payload)
+      } else {
+        taskInvoker(preparedRun$payload)
+      }
+      NULL
+    }, error = identity)
+    if (inherits(invocationError, "condition")) {
+      outcome <- PolySTest:::.missbayes_plot_error_outcome(
+        preparedRun$payload,
+        invocationError
+      )
+      setMissBayesPlotState(PolySTest:::missbayes_accept_plot_outcome(
+        getMissBayesPlotState(),
+        outcome
+      ))
+      MissBayesPlotActivePayload(NULL)
+      stop(invocationError)
+    }
+    invisible(getMissBayesPlotState())
+  }
+
+  runMissBayesPlot <- function(featureId, taskInvoker = NULL) {
+    preparedRun <- PolySTest:::prepare_missbayes_plot_run(
+      plot_state = getMissBayesPlotState(),
+      missbayes_state = getMissBayesState(),
+      experiment_input = isolate(experimentInput()),
+      selected_feature_id = featureId,
+      requested_seed = PolySTest:::missbayes_stage6_plot_seed()
+    )
+    submitPreparedMissBayesPlotRun(preparedRun, taskInvoker)
+  }
+
+  observe({
+    if (is.null(MissBayesPlotTask)) {
+      return()
+    }
+    taskStatus <- MissBayesPlotTask$status()
+    if (identical(taskStatus, "success")) {
+      outcome <- MissBayesPlotTask$result()
+      isolate({
+        acceptedState <- PolySTest:::missbayes_accept_plot_outcome(
+          getMissBayesPlotState(),
+          outcome
+        )
+        setMissBayesPlotState(acceptedState)
+        if (!identical(acceptedState$status, "running")) {
+          MissBayesPlotActivePayload(NULL)
+        }
+      })
+    } else if (identical(taskStatus, "error")) {
+      error <- tryCatch(MissBayesPlotTask$result(), error = identity)
+      isolate({
+        payload <- MissBayesPlotActivePayload()
+        if (!is.null(payload)) {
+          outcome <- PolySTest:::.missbayes_plot_error_outcome(payload, error)
+          acceptedState <- PolySTest:::missbayes_accept_plot_outcome(
+            getMissBayesPlotState(),
+            outcome
+          )
+          setMissBayesPlotState(acceptedState)
+          if (!identical(acceptedState$status, "running")) {
+            MissBayesPlotActivePayload(NULL)
+          }
+        }
+      })
+    }
+  })
+
+  session$userData$missbayes_stage3 <- list(
+    state = getMissBayesState,
+    experiment_input = function() isolate(experimentInput()),
+    run_mock = runMissBayesMock
+  )
+  session$userData$missbayes_stage4 <- list(
+    state = getMissBayesState,
+    experiment_input = function() isolate(experimentInput()),
+    run = runMissBayes,
+    task_status = function() {
+      if (is.null(MissBayesTask)) "unavailable" else MissBayesTask$status()
+    },
+    runtime = missBayesRuntime
+  )
+
+  currentMissBayesState <- reactive(list(
+    result = MissBayes$result,
+    status = MissBayes$status,
+    error = MissBayes$error,
+    run_id = MissBayes$run_id,
+    experiment_id = MissBayes$experiment_id,
+    snapshot = MissBayes$snapshot,
+    stale = MissBayes$stale
+  ))
+
+  currentMissBayesPlotState <- reactive(list(
+    status = MissBayesPlot$status,
+    error = MissBayesPlot$error,
+    plot = MissBayesPlot$plot,
+    feature_id = MissBayesPlot$feature_id,
+    plot_run_id = MissBayesPlot$plot_run_id,
+    experiment_id = MissBayesPlot$experiment_id,
+    source_missbayes_run_id = MissBayesPlot$source_missbayes_run_id,
+    source_missbayes_experiment_id =
+      MissBayesPlot$source_missbayes_experiment_id,
+    comparison = MissBayesPlot$comparison,
+    rope = MissBayesPlot$rope,
+    seed = MissBayesPlot$seed,
+    source_result_stale = MissBayesPlot$source_result_stale,
+    stale = MissBayesPlot$stale
+  ))
+
+  missBayesComparisonChoices <- reactive({
+    PolySTest:::missbayes_comparison_choices(Comps$allComps)
+  })
+
+  output$missbayes_comparison_ui <- renderUI({
+    choices <- missBayesComparisonChoices()
+    selector <- selectInput(
+      "missbayes_comparison",
+      "Comparison",
+      choices = stats::setNames(choices$value, choices$label),
+      selected = if (nrow(choices) > 0L) choices$value[[1L]] else NULL,
+      selectize = FALSE
+    )
+    if (nrow(choices) == 0L) shinyjs::disabled(selector) else selector
+  })
+
+  output$missbayes_comparison_message <- renderUI({
+    if (nrow(missBayesComparisonChoices()) == 0L) {
+      tags$p(
+        class = "text-warning",
+        "No valid comparison is available yet. Configure a comparison in ",
+        "the PolySTest input panel first."
+      )
+    }
+  })
+
+  output$missbayes_paired_message <- renderUI({
+    if (isTRUE(input$is_paired)) {
+      tags$div(
+        class = "alert alert-warning",
+        role = "alert",
+        tags$strong("Paired design blocked. "),
+        "The current MissBayes integration supports unpaired designs only."
+      )
+    }
+  })
+
+  output$missbayes_runtime_message <- renderUI({
+    if (!isTRUE(missBayesRuntime$available)) {
+      tags$div(
+        class = "alert alert-danger",
+        role = "alert",
+        tags$strong("Background runtime unavailable. "),
+        missBayesRuntime$error
+      )
+    }
+  })
+
+  observe({
+    canRun <- isTRUE(missBayesRuntime$available) &&
+      !isTRUE(input$is_paired) &&
+      !is.null(experimentInput()) &&
+      nrow(missBayesComparisonChoices()) > 0L
+    shinyjs::toggleState("run_missbayes", condition = canRun)
+  })
+
+  runMissBayesFromControls <- function(
+    selection,
+    ropeHalfWidth,
+    alpha,
+    paired,
+    taskInvoker = NULL
+  ) {
+    preparedRun <- PolySTest:::prepare_missbayes_stage5_run(
+      state = getMissBayesState(),
+      experiment_input = isolate(experimentInput()),
+      all_comparisons = isolate(Comps$allComps),
+      selection = selection,
+      paired = paired,
+      rope_half_width = ropeHalfWidth,
+      alpha = alpha,
+      requested_seed = PolySTest:::missbayes_stage4_seed()
+    )
+    submitPreparedMissBayesRun(preparedRun, taskInvoker)
+  }
+
+  observeEvent(input$run_missbayes, {
+    tryCatch(
+      runMissBayesFromControls(
+        selection = input$missbayes_comparison,
+        ropeHalfWidth = input$missbayes_rope_half_width,
+        alpha = input$missbayes_alpha,
+        paired = input$is_paired
+      ),
+      error = function(error) {
+        message <- PolySTest:::missbayes_safe_error_message(error)
+        MissBayesInputError(message)
+        showNotification(message, type = "error", duration = 8)
+      }
+    )
+  }, ignoreInit = TRUE)
+
+  missBayesStatusView <- reactive({
+    PolySTest:::missbayes_status_view(
+      currentMissBayesState(),
+      active_payload = MissBayesActivePayload(),
+      input_error = MissBayesInputError()
+    )
+  })
+
+  output$missbayes_stale_banner <- renderUI({
+    view <- missBayesStatusView()
+    if (isTRUE(view$stale)) {
+      tags$div(
+        class = "alert alert-warning missbayes-stale-banner",
+        role = "alert",
+        tags$strong("Previous/stale MissBayes result. "),
+        "The displayed table and CSV are from an earlier successful run and ",
+        "do not represent the current successful state."
+      )
+    }
+  })
+
+  output$missbayes_status <- renderUI({
+    view <- missBayesStatusView()
+    statusClass <- switch(
+      view$status,
+      idle = "info",
+      running = "warning",
+      success = "success",
+      error = "danger"
+    )
+    details <- list()
+    if (!is.null(view$parameters)) {
+      details <- list(
+        tags$dt("Comparison"),
+        tags$dd(view$parameters$comparison$name),
+        tags$dt("ROPE"),
+        tags$dd(paste0(
+          "[", format(view$parameters$rope[[1L]], trim = TRUE), ", ",
+          format(view$parameters$rope[[2L]], trim = TRUE), "]"
+        )),
+        tags$dt("Posterior-error cutoff"),
+        tags$dd(format(view$parameters$alpha, trim = TRUE))
+      )
+    }
+    if (identical(view$status, "success") && !is.null(MissBayes$result$runtime)) {
+      details <- c(
+        details,
+        list(
+          tags$dt("Runtime"),
+          tags$dd(paste0(
+            format(round(MissBayes$result$runtime$elapsed_seconds, 2), trim = TRUE),
+            " seconds"
+          ))
+        )
+      )
+    }
+    summaryTags <- list()
+    if (!is.null(view$summary)) {
+      summary <- view$summary
+      directionalFdr <- summary$estimated_bayesian_directional_fdr
+      directionalFdr <- if (length(directionalFdr) == 1L &&
+                            is.finite(directionalFdr)) {
+        format(round(directionalFdr, 4), trim = TRUE)
+      } else {
+        "Not calculable (no directional calls)"
+      }
+      summaryTags <- list(
+        tags$h5("Result summary"),
+        tags$dl(
+          class = "dl-horizontal",
+          tags$dt("Estimated"), tags$dd(summary$estimated_count),
+          tags$dt("Not estimable"), tags$dd(summary$not_estimable_count),
+          tags$dt("Fit failed"), tags$dd(summary$fit_failed_count),
+          tags$dt("Poor convergence"), tags$dd(summary$poor_convergence_count),
+          tags$dt("Moderate convergence"), tags$dd(summary$moderate_convergence_count),
+          tags$dt("Up"), tags$dd(summary$up_count),
+          tags$dt("Down"), tags$dd(summary$down_count),
+          tags$dt("Practically unchanged"),
+          tags$dd(summary$practically_unchanged_count),
+          tags$dt("Uncertain"), tags$dd(summary$uncertain_count),
+          tags$dt("Estimated Bayesian directional FDR"),
+          tags$dd(directionalFdr)
+        )
+      )
+    }
+    tags$div(
+      class = paste("alert", paste0("alert-", statusClass)),
+      role = "status",
+      tags$strong(view$headline),
+      tags$p(view$message),
+      if (length(details) > 0L) tags$dl(class = "dl-horizontal", details),
+      summaryTags
+    )
+  })
+
+  output$missbayes_results_table <- DT::renderDataTable({
+    req(MissBayes$result)
+    table <- PolySTest:::missbayes_display_table(MissBayes$result)
+    probabilityColumns <- grep("Probability|directional local FDR", names(table))
+    posteriorErrorColumn <- which(names(table) == "Posterior error probability")
+    probabilityColumns <- unique(c(probabilityColumns, posteriorErrorColumn))
+    numericColumns <- which(vapply(table, is.numeric, logical(1)))
+    widget <- DT::datatable(
+      table,
+      rownames = FALSE,
+      filter = list(position = "top", clear = FALSE),
+      selection = list(mode = "single", target = "row"),
+      options = list(
+        scrollX = TRUE,
+        autoWidth = TRUE,
+        pageLength = 10,
+        lengthMenu = c(5, 10, 25, 50, 100),
+        order = list()
+      ),
+      class = "compact stripe"
+    )
+    if (length(numericColumns) > 0L) {
+      widget <- DT::formatSignif(widget, numericColumns, digits = 5)
+    }
+    if (length(probabilityColumns) > 0L) {
+      widget <- DT::formatRound(widget, probabilityColumns, digits = 4)
+    }
+    widget
+  })
+
+  selectedMissBayesFeatureId <- reactive({
+    if (is.null(MissBayes$result)) {
+      return(NULL)
+    }
+    PolySTest:::missbayes_selected_feature_id(
+      PolySTest:::missbayes_display_table(MissBayes$result),
+      input$missbayes_results_table_rows_selected
+    )
+  })
+
+  missBayesPlotEligibility <- reactive({
+    PolySTest:::missbayes_plot_eligibility(
+      currentMissBayesState(),
+      experimentInput(),
+      selectedMissBayesFeatureId()
+    )
+  })
+
+  observe({
+    eligibility <- missBayesPlotEligibility()
+    shinyjs::toggleState(
+      "generate_missbayes_plot",
+      condition = isTRUE(missBayesRuntime$available) &&
+        isTRUE(eligibility$eligible)
+    )
+  })
+
+  observeEvent(input$generate_missbayes_plot, {
+    tryCatch(
+      runMissBayesPlot(selectedMissBayesFeatureId()),
+      error = function(error) {
+        message <- PolySTest:::missbayes_safe_error_message(error)
+        MissBayesPlotInputError(message)
+        showNotification(message, type = "error", duration = 8)
+      }
+    )
+  }, ignoreInit = TRUE)
+
+  missBayesPlotStatusView <- reactive({
+    PolySTest:::missbayes_plot_status_view(
+      currentMissBayesPlotState(),
+      selected_feature_id = selectedMissBayesFeatureId(),
+      missbayes_state = currentMissBayesState()
+    )
+  })
+
+  output$missbayes_plot_selection_status <- renderUI({
+    inputError <- MissBayesPlotInputError()
+    if (!is.null(inputError)) {
+      return(tags$p(class = "text-danger", inputError))
+    }
+    eligibility <- missBayesPlotEligibility()
+    if (!isTRUE(eligibility$eligible)) {
+      return(tags$p(class = "text-muted", eligibility$reason))
+    }
+    if (isTRUE(eligibility$source_result_stale)) {
+      return(tags$p(
+        class = "text-warning",
+        tags$strong(paste0("Selected feature: ", eligibility$feature_id, ". ")),
+        "This row belongs to the previous/stale MissBayes result. The refit ",
+        "will use that result's retained comparison and ROPE."
+      ))
+    }
+    tags$p(
+      class = "text-success",
+      tags$strong(paste0("Selected feature: ", eligibility$feature_id, ". ")),
+      "Ready for an explicit posterior refit."
+    )
+  })
+
+  output$missbayes_plot_status <- renderUI({
+    view <- missBayesPlotStatusView()
+    statusClass <- switch(
+      view$status,
+      idle = "info",
+      running = "warning",
+      success = "success",
+      error = "danger"
+    )
+    details <- list()
+    if (!is.null(view$requested_feature_id)) {
+      details <- c(details, list(
+        tags$dt("Requested feature"), tags$dd(view$requested_feature_id)
+      ))
+    }
+    if (!is.null(view$requested_comparison)) {
+      details <- c(details, list(
+        tags$dt("Comparison"),
+        tags$dd(view$requested_comparison$name)
+      ))
+    }
+    if (!is.null(view$requested_rope)) {
+      details <- c(details, list(
+        tags$dt("ROPE"),
+        tags$dd(paste0(
+          "[", format(view$requested_rope[[1L]], trim = TRUE), ", ",
+          format(view$requested_rope[[2L]], trim = TRUE), "]"
+        ))
+      ))
+    }
+    if (!is.null(view$requested_seed)) {
+      details <- c(details, list(
+        tags$dt("Refit seed"), tags$dd(view$requested_seed)
+      ))
+    }
+    staleNotice <- NULL
+    if (isTRUE(view$plot_stale) && isTRUE(view$has_plot)) {
+      staleNotice <- tags$p(
+        class = "text-warning",
+        tags$strong("Previous/stale posterior plot. "),
+        paste0(
+          "The displayed image remains identified as feature ",
+          view$displayed_feature_id,
+          " and is not relabelled for the current selection."
+        )
+      )
+    }
+    tags$div(
+      class = paste("alert", paste0("alert-", statusClass)),
+      role = "status",
+      tags$strong(view$headline),
+      tags$p(view$message),
+      if (length(details) > 0L) tags$dl(class = "dl-horizontal", details),
+      staleNotice
+    )
+  })
+
+  output$missbayes_posterior_plot <- renderImage({
+    view <- missBayesPlotStatusView()
+    req(isTRUE(view$has_plot))
+    PolySTest:::missbayes_plot_image_response(view$plot)
+  }, deleteFile = TRUE)
+
+  output$missbayes_download_ui <- renderUI({
+    if (!is.null(MissBayes$result)) {
+      tagList(
+        downloadButton(
+          "downloadMissBayesData",
+          if (isTRUE(missBayesStatusView()$stale)) {
+            "Download previous/stale MissBayes CSV"
+          } else {
+            "Download MissBayes CSV"
+          },
+          style = "background-color:#FFED66"
+        )
+      )
+    }
+  })
+
+  output$downloadMissBayesData <- downloadHandler(
+    filename = function() {
+      req(MissBayes$result)
+      PolySTest:::missbayes_csv_filename(MissBayes$result)
+    },
+    content = function(file) {
+      req(MissBayes$result)
+      utils::write.csv(
+        PolySTest:::missbayes_csv_export(MissBayes$result),
+        file,
+        row.names = FALSE,
+        na = ""
+      )
+    }
+  )
+
+  session$userData$missbayes_stage5 <- list(
+    state = getMissBayesState,
+    status_view = function() isolate(missBayesStatusView()),
+    display_table = function() isolate({
+      if (is.null(MissBayes$result)) NULL else
+        PolySTest:::missbayes_display_table(MissBayes$result)
+    }),
+    csv = function() isolate({
+      if (is.null(MissBayes$result)) NULL else
+        PolySTest:::missbayes_csv_export(MissBayes$result)
+    }),
+    run_values = function(selection, rope_half_width, alpha, paired = FALSE,
+                          task_invoker = function(payload) invisible(payload)) {
+      isolate(runMissBayesFromControls(
+        selection,
+        rope_half_width,
+        alpha,
+        paired,
+        taskInvoker = task_invoker
+      ))
+    },
+    set_test_context = function(experiment, comparisons,
+                                polystest_result = NULL) isolate({
+      currse(experiment)
+      FullReg(polystest_result)
+      Comps$allComps <- comparisons
+      Comps$compNames <- PolySTest:::missbayes_comparison_choices(comparisons)$label
+      Comps$num <- nrow(comparisons)
+      storeMissBayesExperiment(experiment)
+    }),
+    polystest_state = function() isolate(list(
+      currse = currse(),
+      FullReg = FullReg()
+    ))
+  )
+
+  session$userData$missbayes_stage6 <- list(
+    state = getMissBayesPlotState,
+    status_view = function() isolate(missBayesPlotStatusView()),
+    selected_feature_id = function() isolate(selectedMissBayesFeatureId()),
+    eligibility = function() isolate(missBayesPlotEligibility()),
+    run_feature = function(feature_id,
+                           task_invoker = function(payload) invisible(payload)) {
+      isolate(runMissBayesPlot(feature_id, taskInvoker = task_invoker))
+    },
+    accept_outcome = function(outcome) isolate({
+      accepted <- PolySTest:::missbayes_accept_plot_outcome(
+        getMissBayesPlotState(),
+        outcome
+      )
+      setMissBayesPlotState(accepted)
+      accepted
+    }),
+    polystest_state = function() isolate(list(
+      currse = currse(),
+      FullReg = FullReg()
+    ))
+  )
 
   # Render text outputs
   output$messages <- renderText("")
@@ -378,6 +1200,7 @@ shinyServer(function(input, output, clientData, session) {
         NumCond = NumCond
       )
 
+      storeMissBayesExperiment(fulldata)
       currse(fulldata)
       currdata(dat)
 

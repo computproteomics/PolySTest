@@ -1,2 +1,8 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
+^\.dockerignore$
+^\.git$
+^\.github$
+^artifacts$
+^Rplots\.pdf$
+^.*\.Rcheck$

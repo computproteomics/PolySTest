@@ -1,0 +1,22 @@
+ARG POLYSTEST_BASE_IMAGE=polystest-stable:latest
+FROM ${POLYSTEST_BASE_IMAGE}
+
+LABEL maintainer="Veit Schwaemmle <veits@bmb.sdu.dk>"
+LABEL description="Development-only PolySTest image with pinned MissBayes and JAGS"
+LABEL org.opencontainers.image.title="polystest-missbayes-dev"
+LABEL org.opencontainers.image.missbayes.commit="cd283693a16336d49e49a4132acc05822f92b2d6"
+
+ENV MISSBAYES_COMMIT=cd283693a16336d49e49a4132acc05822f92b2d6
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends jags libglpk40 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN R -q -e "requested <- c('coda', 'rjags', 'mirai', 'MultiAssayExperiment', 'QFeatures', 'scpdata'); BiocManager::install(requested, ask = FALSE, update = FALSE); missing <- requested[!vapply(requested, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]; if (length(missing)) stop('Missing development dependencies: ', paste(missing, collapse = ', '))"
+
+RUN R -q -e "remotes::install_github(paste0('lmcdbd/missBayes@', Sys.getenv('MISSBAYES_COMMIT')), dependencies = FALSE, upgrade = 'never', build_vignettes = FALSE); if (!requireNamespace('missBayes', quietly = TRUE)) stop('missBayes installation failed'); installed <- utils::packageDescription('missBayes')[['RemoteSha']]; if (!identical(installed, Sys.getenv('MISSBAYES_COMMIT'))) stop('Installed missBayes commit mismatch: ', installed)"
+
+RUN rm -rf /tmp/polystest-missbayes
+COPY . /tmp/polystest-missbayes
+RUN R -q -e "devtools::install('/tmp/polystest-missbayes', dependencies = FALSE, upgrade = 'never')"

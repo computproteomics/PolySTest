@@ -73,6 +73,84 @@ You can run the image by
 
 and access the server through http://localhost:3838
 
+### Optional MissBayes workflow
+
+MissBayes is an optional, unpaired-only Bayesian workflow. Ordinary PolySTest
+package loading and analysis do not require MissBayes, JAGS, rjags, or mirai;
+those dependencies are needed only by a deployment that enables the MissBayes
+workflow. Paired or blocked designs are rejected both in the interface and by
+the server-side adapter rather than being treated as unpaired data.
+
+The ROPE control is a half-width on the log2 fold-change scale, so a value of
+`0.2` represents the interval `[-0.2, 0.2]`. The posterior-error cutoff must
+satisfy `0 < alpha < 0.5`. Results retain every input feature and use these
+decision categories:
+
+- `up`
+- `down`
+- `practically_unchanged`
+- `uncertain`
+
+The `fit_status` field distinguishes `estimated`, `fit_failed`, and
+`not_estimable` rows. The reported Bayesian directional local FDR is a
+posterior directional error measure; it is not a Benjamini-Hochberg FDR or a
+q-value. A posterior plot is produced only on explicit request and is a fresh
+single-feature MCMC refit, not a plot of stored posterior draws from the table
+run.
+
+The Shiny process keeps a clean, copied `experimentInput()` for MissBayes
+snapshots. This is deliberately separate from result-bearing `currse()`, which
+continues to serve the original PolySTest workflow. MissBayes tasks receive
+only plain copied data and settings. A single named mirai pool is created per
+Shiny process; each MissBayes fit runs with its own internal `parallel = FALSE`.
+Set `POLYSTEST_MISSBAYES_WORKERS` to a positive integer to change the pool size;
+missing or invalid values safely fall back to one worker. Repeated submissions
+are identified by experiment and run IDs so older completions cannot replace
+newer state.
+
+#### Deployment requirements
+
+The deployment runtime requires JAGS, rjags, mirai, promises, and Shiny with
+`ExtendedTask` (Shiny 1.8.1 or newer). The final Dockerfile deliberately
+preserves Shiny 1.10.0 and installs missBayes from the revision recorded in
+`Config/PolySTest/missBayes-commit` in `DESCRIPTION`. It also verifies the
+installed `RemoteSha`; package installation never fetches unpinned MissBayes
+source implicitly.
+
+Build the release image from the repository root without changing the stable
+Dockerfile or stable image tags:
+
+```sh
+docker build -f inst/docker/Dockerfile.missbayes-final \
+  --build-arg POLYSTEST_BASE_IMAGE=polystest-stable:latest \
+  --build-arg POLYSTEST_SOURCE_REVISION=$(git rev-parse HEAD) \
+  -t polystest-missbayes-final:latest .
+docker run --rm -p 3838:3838 polystest-missbayes-final:latest
+```
+
+The installed package and mirai workers use the shared R site library; no
+source mount, developer library, or `R_LIBS` override is needed. Requested
+seeds and software versions are recorded, but bit-for-bit reproducibility is
+not claimed across different R, JAGS, package, operating-system, or hardware
+environments.
+
+#### Maintainer tests
+
+Run the canonical suite from a writable source checkout:
+
+```sh
+R -q -e "devtools::test(reporter = 'summary')"
+```
+
+In a runtime containing the optional dependencies, run the three real
+contracts explicitly:
+
+```sh
+POLYSTEST_RUN_MISSBAYES_CONTRACT=true Rscript tests/contract/missbayes-contract.R
+POLYSTEST_RUN_MISSBAYES_BACKGROUND_CONTRACT=true Rscript tests/contract/missbayes-background-contract.R
+POLYSTEST_RUN_MISSBAYES_PLOT_CONTRACT=true Rscript tests/contract/missbayes-plot-contract.R
+```
+
 ## Command-line version
 You can run PolySTest via the file _runPolySTestCLI.R_. You need to specify a parameter file (yaml) to set parameters and the input file. See _polystest.yml_ for an example and extensive description of the parameters
 

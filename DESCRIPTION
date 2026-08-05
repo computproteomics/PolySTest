@@ -24,7 +24,7 @@ Imports:
     limma (>= 3.61.3),
     matrixStats (>= 0.57.0),
     qvalue (>= 2.22.0),
-    shiny (>= 1.5.0),
+    shiny (>= 1.8.1),
     SummarizedExperiment (>= 1.20.0),
     knitr (>= 1.33),
     plotly (>= 4.9.4),
@@ -34,13 +34,19 @@ Imports:
     gplots (>= 3.1.1),
     S4Vectors (>= 0.30.0),
     parallel (>= 4.1.0),
+    methods (>= 4.1.0),
     grDevices (>= 4.1.0),
     graphics (>= 4.1.0),
     stats (>= 4.1.0),
     utils (>= 4.1.0)
 Suggests: 
     testthat (>= 3.0.0),
-    BiocStyle
+    BiocStyle,
+    mirai,
+    missBayes,
+    promises,
+    rjags
+Config/PolySTest/missBayes-commit: cd283693a16336d49e49a4132acc05822f92b2d6
 VignetteBuilder: 
     knitr
 Config/testthat/edition: 3

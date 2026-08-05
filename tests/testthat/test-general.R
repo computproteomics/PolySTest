@@ -43,18 +43,31 @@ test_that("overall test of full workflow", {
 
   allComps <- PolySTest:::create_pairwise_comparisons(conditions, 2)
 
-  # Run paired tests
-  fulldata <- PolySTest_paired(fulldata, allComps)
+  paired_input <- fulldata
+  unpaired_input <- fulldata
+  result_name <- "FDR_PolySTest_HF.Rep._vs_TTA.Rep."
 
-  DRFs <- rowData(fulldata)[,"FDR_PolySTest_HF.Rep._vs_TTA.Rep."] < 0.01
-  expect_equal(sum(DRFs), 23)
-  expect_match(rownames(rowData(fulldata))[4], "A7VJC2")
+  # Run paired tests
+  paired_result <- PolySTest_paired(paired_input, allComps)
+  paired_row_data <- rowData(paired_result)
+
+  expect_identical(anyDuplicated(colnames(paired_row_data)), 0L)
+  expect_identical(sum(colnames(paired_row_data) == result_name), 1L)
+  paired_DRFs <- paired_row_data[, result_name] < 0.01
+  expect_equal(sum(paired_DRFs), 23)
+  expect_match(rownames(paired_row_data)[4], "A7VJC2")
 
   # Run unpaired tests
-  fulldata <- PolySTest_unpaired(fulldata, allComps)
-  DRFs <- rowData(fulldata)[,"FDR_PolySTest_HF.Rep._vs_TTA.Rep."] < 0.01
-  expect_equal(sum(DRFs), 23)
-  expect_match(rownames(rowData(fulldata))[4], "A7VJC2")
+  # The previous chained call masked the true unpaired count behind a
+  # duplicate result-column name from the preceding paired analysis.
+  unpaired_result <- PolySTest_unpaired(unpaired_input, allComps)
+  unpaired_row_data <- rowData(unpaired_result)
+
+  expect_identical(anyDuplicated(colnames(unpaired_row_data)), 0L)
+  expect_identical(sum(colnames(unpaired_row_data) == result_name), 1L)
+  unpaired_DRFs <- unpaired_row_data[, result_name] < 0.01
+  expect_equal(sum(unpaired_DRFs), 34)
+  expect_match(rownames(unpaired_row_data)[4], "A7VJC2")
 
 
 })
